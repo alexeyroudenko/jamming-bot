@@ -792,6 +792,11 @@ class NetSpider():
                     self.notify_about_eventp("steps_forwards", steps_forwards)
                     # logging.info(f"steps_forwards {steps_forwards}")
 
+                    if not rows:
+                        # Queue empty (or host pick lost the race) — nothing to crawl this tick.
+                        self.notify_about_eventp("sleep", "queue_empty")
+                        return
+
                     url_id = rows[0][0]
                     # domain = get_second_level_domain(rows[0][1])
                     current_url = rows[0][2]

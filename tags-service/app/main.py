@@ -13,21 +13,19 @@ from sentry_sdk.integrations.fastapi import FastApiIntegration
 
 SENTRY_DSN = os.getenv('SENTRY_DSN', '')
 if SENTRY_DSN:
+    # Keep init compatible with sentry-sdk 3.x (no transaction_style / enable_logs).
     sentry_sdk.init(
         dsn=SENTRY_DSN,
         integrations=[
             StarletteIntegration(
-                transaction_style="endpoint",
                 failed_request_status_codes={403, *range(500, 599)},
                 http_methods_to_capture=("GET",),
             ),
             FastApiIntegration(
-                transaction_style="endpoint",
                 failed_request_status_codes={403, *range(500, 599)},
                 http_methods_to_capture=("GET",),
             ),
         ],
-        enable_logs=True,
         traces_sample_rate=1.0,
     )
 
