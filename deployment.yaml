@@ -683,6 +683,18 @@ spec:
     targetPort: 5432
 ---
 # ===================== redis =====================
+# AOF на PVC: без диска рестарт Redis = потеря RQ queues / live state.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: redis-data
+  namespace: jamming-bot
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -690,6 +702,8 @@ metadata:
   namespace: jamming-bot
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: redis
@@ -702,15 +716,28 @@ spec:
       containers:
       - name: redis
         image: redis:7-alpine
+        args:
+        - redis-server
+        - --appendonly
+        - "yes"
+        - --dir
+        - /data
+        - --maxmemory
+        - 384mb
+        - --maxmemory-policy
+        - allkeys-lru
         ports:
         - containerPort: 6379
+        volumeMounts:
+        - name: redis-data
+          mountPath: /data
         resources:
           requests:
             cpu: "50m"
-            memory: "32Mi"
+            memory: "64Mi"
           limits:
             cpu: "250m"
-            memory: "128Mi"
+            memory: "512Mi"
         readinessProbe:
           tcpSocket:
             port: 6379
@@ -721,6 +748,10 @@ spec:
             port: 6379
           initialDelaySeconds: 10
           periodSeconds: 20
+      volumes:
+      - name: redis-data
+        persistentVolumeClaim:
+          claimName: redis-data
 ---
 apiVersion: v1
 kind: Service
@@ -737,8 +768,9 @@ spec:
     targetPort: 6379
 ---
 # ===================== jaeger (tracing) =====================
-# UI: http://jamming-bot.arthew0.online:31686 or https://jaeger.jamming-bot.arthew0.online
-# Storage: Badger (диск+TTL) на PVC jaeger-data; раньше был дефолтный in-memory store без cap → утечка.
+# Пауза на single-node: OOMKill при 512Mi + thrashing RAM/swap (audit 2026-11-29).
+# PVC jaeger-data сохранена. Вернуть: replicas: 1, otel exporter → otlphttp/jaeger,
+# и Ingress+auth вместо NodePort.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -756,7 +788,7 @@ metadata:
   name: jaeger
   namespace: jamming-bot
 spec:
-  replicas: 1
+  replicas: 0
   # Recreate: RWO PVC нельзя смонтировать в два пода во время RollingUpdate.
   strategy:
     type: Recreate
@@ -775,7 +807,6 @@ spec:
         env:
         - name: COLLECTOR_OTLP_ENABLED
           value: "true"
-        # Badger на диске вместо дефолтного in-memory: ограниченная память + TTL ретеншн.
         - name: SPAN_STORAGE_TYPE
           value: "badger"
         - name: BADGER_EPHEMERAL
@@ -785,7 +816,7 @@ spec:
         - name: BADGER_DIRECTORY_KEY
           value: "/badger/key"
         - name: BADGER_SPAN_STORE_TTL
-          value: "48h"
+          value: "12h"
         ports:
         - containerPort: 16686
           name: ui
@@ -797,22 +828,25 @@ spec:
         resources:
           requests:
             cpu: "50m"
-            memory: "64Mi"
+            memory: "256Mi"
           limits:
-            cpu: "250m"
-            memory: "512Mi"
+            cpu: "500m"
+            memory: "1Gi"
         readinessProbe:
           httpGet:
             path: /
             port: 16686
-          initialDelaySeconds: 5
+          initialDelaySeconds: 15
           periodSeconds: 10
+          timeoutSeconds: 3
         livenessProbe:
           httpGet:
             path: /
             port: 16686
-          initialDelaySeconds: 10
+          initialDelaySeconds: 30
           periodSeconds: 20
+          timeoutSeconds: 3
+          failureThreshold: 5
       volumes:
       - name: jaeger-data
         persistentVolumeClaim:
@@ -837,26 +871,9 @@ spec:
     port: 4318
     targetPort: 4318
 ---
-# Jaeger UI: https://jaeger.jamming-bot.arthew0.online or http://jamming-bot.arthew0.online:31686
-# To use :16686 set k3s --service-node-port-range=16686-32767 and change nodePort to 16686
-apiVersion: v1
-kind: Service
-metadata:
-  name: jaeger-nodeport
-  namespace: jamming-bot
-spec:
-  type: NodePort
-  selector:
-    app: jaeger
-  ports:
-  - name: ui
-    protocol: TCP
-    port: 80
-    targetPort: 16686
-    nodePort: 31686
----
-# ===================== otel-collector (OTLP fan-out: Jaeger) =====================
+# ===================== otel-collector (OTLP; Jaeger paused → nop) =====================
 # Apps use OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 (HTTP OTLP).
+# Когда jaeger replicas > 0: заменить nop на otlphttp/jaeger (endpoint http://jaeger:4318).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -883,6 +900,7 @@ data:
       health_check:
         endpoint: 0.0.0.0:13133
     exporters:
+      nop: {}
       otlphttp/jaeger:
         endpoint: http://jaeger:4318
         tls:
@@ -893,7 +911,7 @@ data:
         traces:
           receivers: [otlp]
           processors: [memory_limiter, batch]
-          exporters: [otlphttp/jaeger]
+          exporters: [nop]
       telemetry:
         logs:
           level: warn
@@ -1319,9 +1337,20 @@ spec:
             memory: "320Mi"
         livenessProbe:
           exec:
-            command: ["python", "-c", "import os; os.path.exists('data/database.db')"]
+            command:
+            - python
+            - -c
+            - "import os,sys; sys.exit(0 if os.path.exists('data/database.db') else 1)"
           initialDelaySeconds: 30
           periodSeconds: 30
+        readinessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - "import os,sys; sys.exit(0 if os.path.exists('data/database.db') else 1)"
+          initialDelaySeconds: 10
+          periodSeconds: 15
       volumes:
       - name: bot-db
         persistentVolumeClaim:
@@ -1618,32 +1647,30 @@ spec:
     port: 80
     targetPort: 5000
 ---
-# NodePort service for metrics scraping (Prometheus etc.)
-# Access: http://<node-ip>:30500/metrics or http://jamming-bot.arthew0.online:30500/metrics
+# Metrics только внутри кластера (был NodePort 30500 — закрыт audit 2026-11-29).
+# Scrape: http://app-service-metrics.jamming-bot.svc:5000/metrics
 apiVersion: v1
 kind: Service
 metadata:
   name: app-service-metrics
   namespace: jamming-bot
 spec:
-  type: NodePort
+  type: ClusterIP
   selector:
     app: app-service
   ports:
   - protocol: TCP
     port: 5000
     targetPort: 5000
-    nodePort: 30500
 ---
-# Proxy for LoadBalancer :5000 — forwards TCP 5000 → app-service:80
-# No hostPort: svclb binds 5000, forwards to this pod
+# Proxy :5000 выключен — публичный LB metrics закрыт (audit 2026-11-29).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: app-port5000-proxy
   namespace: jamming-bot
 spec:
-  replicas: 1
+  replicas: 0
   selector:
     matchLabels:
       app: app-port5000-proxy
@@ -1665,14 +1692,14 @@ spec:
             cpu: "10m"
             memory: "16Mi"
 ---
-# LoadBalancer to expose port 5000 (for :5000/metrics)
+# Был LoadBalancer :5000 — оставлен ClusterIP-заглушкой (не торчит наружу).
 apiVersion: v1
 kind: Service
 metadata:
   name: app-metrics-lb
   namespace: jamming-bot
 spec:
-  type: LoadBalancer
+  type: ClusterIP
   selector:
     app: app-port5000-proxy
   ports:
@@ -1770,6 +1797,18 @@ spec:
   stripPrefix:
     prefixes:
       - /scenes
+---
+# basicAuth для rq-dashboard. Secret создаётся отдельно (не в git):
+#   kubectl -n jamming-bot create secret generic rq-dashboard-auth \
+#     --from-literal=users='ops:$apr1$...' --dry-run=client -o yaml | kubectl apply -f -
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: rq-basic-auth
+  namespace: jamming-bot
+spec:
+  basicAuth:
+    secret: rq-dashboard-auth
 ---
 # ===================== frontend-static-app (CRA build behind /scenes/) =====================
 apiVersion: apps/v1
@@ -2080,19 +2119,8 @@ spec:
     - jamming-bot.arthew0.online
     - app.jamming-bot.arthew0.online
     - b0ts.arthew0.online
-    - rq.jamming-bot.arthew0.online
     secretName: jamming-bot-tls
   rules:
-    - host: rq.jamming-bot.arthew0.online
-      http:
-        paths:
-        - path: /
-          pathType: Prefix
-          backend:
-            service:
-              name: rq-dashboard
-              port:
-                number: 80
     - host: app.jamming-bot.arthew0.online
       http:
         paths:
@@ -2165,6 +2193,32 @@ spec:
               name: app-service
               port:
                 number: 80
+---
+# RQ dashboard — отдельный Ingress с basicAuth (secret rq-dashboard-auth).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: rq-dashboard-ingress
+  namespace: jamming-bot
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    traefik.ingress.kubernetes.io/router.middlewares: jamming-bot-rq-basic-auth@kubernetescrd
+spec:
+  tls:
+  - hosts:
+    - rq.jamming-bot.arthew0.online
+    secretName: jamming-bot-rq-tls
+  rules:
+  - host: rq.jamming-bot.arthew0.online
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: rq-dashboard
+            port:
+              number: 80
 ---
 # ===================== Microservice subdomains (no strip-prefix middleware) =====================
 # One host per service; paths reach backends as-is (/api/v1/..., /health, ...).
@@ -2377,14 +2431,14 @@ spec:
     port: 9726
     targetPort: 9726
 ---
-# LoadBalancer to expose rq-exporter metrics on :9101
+# Был LoadBalancer :9101 — только ClusterIP (audit 2026-11-29).
 apiVersion: v1
 kind: Service
 metadata:
   name: rq-exporter-lb
   namespace: jamming-bot
 spec:
-  type: LoadBalancer
+  type: ClusterIP
   selector:
     app: rq-exporter
   ports:
@@ -2635,3 +2689,79 @@ spec:
             cpu: "1000m"
             memory: "4Gi"
       restartPolicy: OnFailure
+---
+# ===================== Postgres backup (local PVC, keep 7 days) =====================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pg-backup-pvc
+  namespace: jamming-bot
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tags-db-backup
+  namespace: jamming-bot
+spec:
+  schedule: "17 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 7200
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+          - name: pg-dump
+            image: postgres:12-alpine
+            imagePullPolicy: IfNotPresent
+            env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: jamming-bot-secrets
+                  key: POSTGRES_PASSWORD
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: jamming-bot-secrets
+                  key: POSTGRES_USER
+            - name: PGDATABASE
+              value: tags_db_dev
+            - name: PGHOST
+              value: tags-db
+            command:
+            - /bin/sh
+            - -c
+            - |
+              set -euo pipefail
+              STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+              OUT="/backups/tags_db_dev_${STAMP}.sql.gz"
+              echo "Dumping ${PGDATABASE}@${PGHOST} → ${OUT}"
+              pg_dump --no-owner --no-acl | gzip -c > "${OUT}"
+              ls -lh "${OUT}"
+              find /backups -name 'tags_db_dev_*.sql.gz' -mtime +7 -delete
+              echo "Done. Remaining:"
+              ls -lh /backups || true
+            volumeMounts:
+            - name: backups
+              mountPath: /backups
+            resources:
+              requests:
+                cpu: "100m"
+                memory: "256Mi"
+              limits:
+                cpu: "1"
+                memory: "1Gi"
+          volumes:
+          - name: backups
+            persistentVolumeClaim:
+              claimName: pg-backup-pvc

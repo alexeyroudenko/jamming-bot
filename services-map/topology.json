@@ -12,7 +12,6 @@
     "rq-exporter": "ops",
     "app-service-metrics": "ops",
     "app-metrics-lb": "ops",
-    "jaeger-nodeport": "ops",
     "rq-exporter-lb": "ops"
   },
   "virtualNodes": [
@@ -35,8 +34,7 @@
     { "source": "ingress", "target": "html-renderer-service", "label": "/render" },
     { "source": "ingress", "target": "steps-service", "label": "/steps" },
     { "source": "ingress", "target": "ip-service", "label": "/ip" },
-    { "source": "ingress", "target": "jaeger", "label": "jaeger.jamming-bot" },
-    { "source": "ingress", "target": "rq-dashboard", "label": "rq.jamming-bot" },
+    { "source": "ingress", "target": "rq-dashboard", "label": "rq.jamming-bot (basicAuth)" },
     { "source": "ingress", "target": "frontend-static-app", "label": "/scenes" },
     { "source": "ingress", "target": "n8n", "label": "n8n.jamming-bot" },
     { "source": "app-service", "target": "tags-service", "label": "UI /tags/* (Flask)" },
