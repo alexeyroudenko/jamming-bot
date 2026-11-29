@@ -62,3 +62,11 @@ GET /api/storage_ids/            → all stored step numbers sorted ascending
 - `fields` — comma-separated whitelist (`id`, STEP_FIELDS, `palette`); omits heavy columns like `text` when not listed
 - `include_total=1` — force refresh of `total_lines` (otherwise COUNT is cached ~60s)
 
+### Presence PNG (`/steps`, `GET /export/img`)
+
+- Grid: step `number` → pixel `(number % W, number // W)`.
+- Size: `W = max(⌈√(max_number+1)⌉, EXPORT_IMG_MIN_SIDE)`, `H = ⌈(max_number+1)/W⌉`. Prod `EXPORT_IMG_MIN_SIDE=3200` (~9M+ capacity).
+- `max_number` = SQL `MAX` over numeric `number` (cached ~60s), not latest row by `id`.
+- Cache: storage in-memory PNG + SWR; Flask `/api/storage_img/` timeout 90s, forwards `X-Export-Img-Cache`; steps-service snapshot refresh ~60s.
+- UI always downloads the full PNG; single-pixel hover does not stream a tile.
+

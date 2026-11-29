@@ -62,11 +62,17 @@ IMAGE_TYPE_ALIASES = {
 }
 
 
+# Reserve square-ish canvas for ~9M steps (3200² = 10.24M cells). 0 = grow with max id only.
+_IMG_MIN_SIDE = max(0, int(os.getenv("EXPORT_IMG_MIN_SIDE", "0")))
+
+
 def _choose_presence_dimensions(max_step_id: int, requested_width: int) -> tuple[int, int]:
     if requested_width and requested_width > 0:
         width = requested_width
     else:
         width = max(1, math.ceil(math.sqrt(max_step_id + 1)))
+        if _IMG_MIN_SIDE > 0:
+            width = max(width, _IMG_MIN_SIDE)
     height = max(1, math.ceil((max_step_id + 1) / width))
     return width, height
 

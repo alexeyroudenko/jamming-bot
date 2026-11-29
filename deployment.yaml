@@ -392,6 +392,9 @@ spec:
           value: ""
         - name: EXPORT_IMG_CACHE_TTL_SEC
           value: "600"
+        # ~9M cells with headroom (3200² = 10.24M); auto side still grows past this.
+        - name: EXPORT_IMG_MIN_SIDE
+          value: "3200"
         volumeMounts:
         - name: backfill-shared
           mountPath: /tmp/backfill

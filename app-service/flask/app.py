@@ -3145,21 +3145,26 @@ def api_storage_img():
             params["width"] = width
         if image_type:
             params["type"] = image_type
+        # Cold full-table PNG builds on multi-million rows exceed 30s.
         resp = storage_http.storage_get(
             "/export/img",
-            timeout=30,
+            timeout=90,
             params=params or None,
         )
         resp.raise_for_status()
+        out_headers = {
+            "Content-Disposition": resp.headers.get(
+                "Content-Disposition",
+                'inline; filename="steps_image.png"',
+            ),
+        }
+        cache_status = resp.headers.get("X-Export-Img-Cache")
+        if cache_status:
+            out_headers["X-Export-Img-Cache"] = cache_status
         return Response(
             resp.content,
             mimetype=resp.headers.get("Content-Type", "image/png"),
-            headers={
-                "Content-Disposition": resp.headers.get(
-                    "Content-Disposition",
-                    'inline; filename="steps_image.png"',
-                )
-            },
+            headers=out_headers,
         )
     except Exception as e:
         logger.warning(f"api_storage_img: {e}")

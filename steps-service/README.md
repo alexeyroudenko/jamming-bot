@@ -13,6 +13,13 @@ FastAPI service that proxies step PNG snapshots, renders them as a fullscreen ba
 
 Background refresh loads only the **default** presence PNG (`status_code`) plus step rows from **latest JSON** (not full CSV unless latest fails). Other PNG modes are fetched on demand when the UI requests `/api/image`.
 
+## Presence PNG geometry and cache
+
+- Pixel for step `n`: `x = n % W`, `y = n // W`. Canvas size from storage `GET /export/img`: `W = max(ceil(√(max_number+1)), EXPORT_IMG_MIN_SIDE)`, `H = ceil((max_number+1)/W)`.
+- Prod sets `EXPORT_IMG_MIN_SIDE=3200` (~10.24M cells, headroom for ~9M steps). `max_number` is true `MAX(number)`, not the latest insert (crawler restarts numbering).
+- Storage caches PNG in memory (TTL `EXPORT_IMG_CACHE_TTL_SEC`, stale-while-revalidate). steps-service keeps a RAM/`STEPS_OUTPUT_DIR` snapshot and refreshes about every `STEPS_REFRESH_SECONDS`.
+- Browser loads the **full** PNG into `<img>` + canvas; hover reads one pixel via `getImageData`. No tiles / range requests.
+
 ## Modes
 
 - `status_code`

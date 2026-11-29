@@ -1,7 +1,8 @@
 import json
+import os
 import time
 
-from sqlalchemy import and_, case, desc, func, select
+from sqlalchemy import and_, case, desc, func, select, text
 from app.api.db import steps, steps_analysis, database
 
 STEP_FIELDS = [
@@ -17,6 +18,8 @@ LATEST_ALLOWED_FIELDS = frozenset(['id'] + STEP_FIELDS + ['palette'])
 DEFAULT_LATEST_FIELDS = STEP_FIELDS + ['palette']
 _TOTAL_LINES_CACHE_TTL = 60.0
 _total_lines_cache = {"value": None, "expires_at": 0.0}
+_MAX_STEP_CACHE_TTL = float(os.getenv("EXPORT_IMG_MAX_STEP_CACHE_TTL_SEC", "60"))
+_max_step_cache = {"value": None, "expires_at": 0.0}
 
 
 def _record_to_dict(r, fields=None):
@@ -200,14 +203,52 @@ async def get_ids():
     return {"data": numbers}
 
 
-async def get_max_step_number():
-    """Cheap max step number for PNG cache invalidation (latest row by id)."""
+async def get_max_step_number(*, force: bool = False):
+    """
+    True MAX(number) across steps (numeric strings only).
+
+    Latest-row-by-id is wrong when the crawler restarts numbering: the PNG
+    canvas would shrink to ~√(latest) while millions of historical step ids
+    still need pixels. Result is cached briefly — full MAX over large tables
+    is not free.
+    """
+    now = time.monotonic()
+    cached = _max_step_cache["value"]
+    if (
+        not force
+        and cached is not None
+        and now < _max_step_cache["expires_at"]
+    ):
+        return cached
+
     row = await database.fetch_one(
+        query=text(
+            """
+            SELECT MAX(
+                CASE WHEN number ~ '^[0-9]+$' THEN number::bigint ELSE NULL END
+            ) AS max_num
+            FROM steps
+            """
+        )
+    )
+    if row is not None and row["max_num"] is not None:
+        value = int(row["max_num"])
+        _max_step_cache["value"] = value
+        _max_step_cache["expires_at"] = now + _MAX_STEP_CACHE_TTL
+        return value
+
+    # Fallback: newest insert (best-effort if table empty / non-numeric).
+    latest = await database.fetch_one(
         query=select(steps.c.number).order_by(desc(steps.c.id)).limit(1)
     )
-    if row is None:
+    if latest is None:
+        _max_step_cache["value"] = None
+        _max_step_cache["expires_at"] = now + _MAX_STEP_CACHE_TTL
         return None
-    return _parse_step_number(row["number"])
+    value = _parse_step_number(latest["number"])
+    _max_step_cache["value"] = value
+    _max_step_cache["expires_at"] = now + _MAX_STEP_CACHE_TTL
+    return value
 
 
 def _image_columns(image_type: str):
