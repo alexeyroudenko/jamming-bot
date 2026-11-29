@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import struct
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,6 +33,8 @@ DEFAULT_STEPS_CSV_URL = os.getenv(
     "http://storage_service:7781/export/csv",
 )
 DEFAULT_REFRESH_SECONDS = int(os.getenv("STEPS_REFRESH_SECONDS", "60"))
+# Align with storage EXPORT_IMG_CACHE_TTL_SEC (prod 600): stale RAM snapshots refetch.
+DEFAULT_SNAPSHOT_TTL_SEC = float(os.getenv("STEPS_SNAPSHOT_TTL_SEC", "600"))
 DEFAULT_LATEST_LIMIT = max(1, min(int(os.getenv("STEPS_LATEST_LIMIT", "10000")), 20000))
 DEFAULT_OUTPUT_DIR = Path(
     os.getenv("STEPS_OUTPUT_DIR", "/tmp/steps-service")
@@ -44,6 +47,8 @@ SUPPORTED_IMAGE_TYPES = (
     "screenshot",
     "latitude_longitude",
 )
+# Background loop keeps status_code warm; other types rotate one-per-tick (no storm).
+_RR_IMAGE_TYPES = tuple(t for t in SUPPORTED_IMAGE_TYPES if t != DEFAULT_IMAGE_TYPE)
 IMAGE_TYPE_ALIASES = {
     "status_code": "status_code",
     "status code": "status_code",
@@ -129,6 +134,7 @@ class ImageSnapshot:
     width: int = 1
     height: int = 1
     png_bytes: bytes = b""
+    fetched_at: float = 0.0  # time.monotonic()
 
 
 @dataclass
@@ -137,11 +143,33 @@ class PresenceState:
     steps_payload: dict | None = None
     updated_at: str | None = None
     error: str | None = None
+    rr_index: int = 0
 
 
 state = PresenceState()
 state_lock = asyncio.Lock()
 refresh_task: asyncio.Task | None = None
+_fetch_locks: dict[str, asyncio.Lock] = {}
+_fetch_locks_meta = asyncio.Lock()
+
+
+async def _fetch_lock_for(image_type: str) -> asyncio.Lock:
+    async with _fetch_locks_meta:
+        lock = _fetch_locks.get(image_type)
+        if lock is None:
+            lock = asyncio.Lock()
+            _fetch_locks[image_type] = lock
+        return lock
+
+
+def _snapshot_fresh(snapshot: ImageSnapshot | None, *, ttl_sec: float = DEFAULT_SNAPSHOT_TTL_SEC) -> bool:
+    if snapshot is None or not snapshot.png_bytes:
+        return False
+    if ttl_sec <= 0:
+        return True
+    if not snapshot.fetched_at:
+        return False
+    return (time.monotonic() - snapshot.fetched_at) < ttl_sec
 
 
 def render_html() -> str:
@@ -1423,23 +1451,47 @@ def fetch_steps_payload_sync() -> dict:
 
 
 async def fetch_snapshot(image_type: str) -> ImageSnapshot:
-    png_bytes = await asyncio.to_thread(fetch_bytes, build_image_url(image_type))
-    width, height = parse_png_dimensions(png_bytes)
-    await asyncio.to_thread(write_snapshot, DEFAULT_OUTPUT_DIR, image_type, png_bytes)
-    return ImageSnapshot(width=width, height=height, png_bytes=png_bytes)
+    """Fetch one type from storage; singleflight per type avoids parallel full-scans."""
+    lock = await _fetch_lock_for(image_type)
+    async with lock:
+        async with state_lock:
+            cached = (state.snapshots or {}).get(image_type)
+            if _snapshot_fresh(cached):
+                return cached  # type: ignore[return-value]
+        png_bytes = await asyncio.to_thread(
+            fetch_bytes, build_image_url(image_type), timeout=90
+        )
+        width, height = parse_png_dimensions(png_bytes)
+        await asyncio.to_thread(write_snapshot, DEFAULT_OUTPUT_DIR, image_type, png_bytes)
+        snap = ImageSnapshot(
+            width=width,
+            height=height,
+            png_bytes=png_bytes,
+            fetched_at=time.monotonic(),
+        )
+        async with state_lock:
+            snapshots = dict(state.snapshots or {})
+            snapshots[image_type] = snap
+            state.snapshots = snapshots
+            state.updated_at = datetime.now(timezone.utc).isoformat()
+        return snap
 
 
 async def refresh_presence() -> None:
     """
-    Refresh default presence PNG + step rows. Other image types load on demand via /api/image.
-    Step rows prefer STEPS_LATEST_URL (JSON); CSV only on failure.
-    Image and latest failures are independent: keep the previous good cache for each.
+    Refresh default presence PNG + step rows. Other image types: on-demand + TTL,
+    plus one round-robin type per background tick (never all at once).
     """
     default_url = build_image_url(DEFAULT_IMAGE_TYPE)
     async with state_lock:
         snapshots = dict(state.snapshots or {})
         payload = dict(state.steps_payload) if state.steps_payload else None
         had_payload = payload is not None
+        rr_index = state.rr_index
+
+    rr_type = None
+    if _RR_IMAGE_TYPES:
+        rr_type = _RR_IMAGE_TYPES[rr_index % len(_RR_IMAGE_TYPES)]
 
     default_result, payload_data = await asyncio.gather(
         asyncio.to_thread(fetch_bytes, default_url, timeout=90),
@@ -1449,6 +1501,7 @@ async def refresh_presence() -> None:
 
     errors = []
     image_ok = False
+    now_mono = time.monotonic()
     if isinstance(default_result, Exception):
         errors.append(f"image/{DEFAULT_IMAGE_TYPE}: {default_result}")
         logger.warning(
@@ -1462,12 +1515,40 @@ async def refresh_presence() -> None:
                 write_snapshot, DEFAULT_OUTPUT_DIR, DEFAULT_IMAGE_TYPE, default_result
             )
             snapshots[DEFAULT_IMAGE_TYPE] = ImageSnapshot(
-                width=width, height=height, png_bytes=default_result
+                width=width,
+                height=height,
+                png_bytes=default_result,
+                fetched_at=now_mono,
             )
             image_ok = True
         except Exception as exc:
             errors.append(f"image/{DEFAULT_IMAGE_TYPE}: {exc}")
             logger.warning("image parse/store failed (%s); keeping previous snapshot", exc)
+
+    if rr_type:
+        existing = snapshots.get(rr_type)
+        if not _snapshot_fresh(existing):
+            try:
+                rr_bytes = await asyncio.to_thread(
+                    fetch_bytes, build_image_url(rr_type), timeout=90
+                )
+                rr_w, rr_h = parse_png_dimensions(rr_bytes)
+                await asyncio.to_thread(
+                    write_snapshot, DEFAULT_OUTPUT_DIR, rr_type, rr_bytes
+                )
+                snapshots[rr_type] = ImageSnapshot(
+                    width=rr_w,
+                    height=rr_h,
+                    png_bytes=rr_bytes,
+                    fetched_at=time.monotonic(),
+                )
+                logger.info("Presence round-robin refreshed type=%s", rr_type)
+            except Exception as exc:
+                logger.warning(
+                    "round-robin image refresh failed type=%s (%s); keeping previous",
+                    rr_type,
+                    exc,
+                )
 
     if isinstance(payload_data, Exception):
         errors.append(f"latest: {payload_data}")
@@ -1482,7 +1563,6 @@ async def refresh_presence() -> None:
         err_text = "; ".join(errors) if errors else "no per-fetch details"
         raise RuntimeError(f"No image snapshots available after refresh: {err_text}")
     if payload is None:
-        # Presence image is enough for /ready; empty step map until next refresh.
         payload = {
             "fields": [],
             "returned_lines": 0,
@@ -1494,13 +1574,14 @@ async def refresh_presence() -> None:
 
     async with state_lock:
         state.snapshots = snapshots
-        # Only overwrite payload when we got a new one or had nothing cached.
         if not isinstance(payload_data, Exception) or not had_payload:
             state.steps_payload = payload
         state.updated_at = datetime.now(timezone.utc).isoformat()
         state.error = "; ".join(errors) if errors else None
         if image_ok and not errors:
             state.error = None
+        if _RR_IMAGE_TYPES:
+            state.rr_index = (rr_index + 1) % len(_RR_IMAGE_TYPES)
 
 
 async def refresh_loop() -> None:
@@ -1522,7 +1603,6 @@ async def refresh_loop() -> None:
                 state.error = message
         except Exception as exc:
             message = f"Unexpected refresh error: {exc}"
-            # First boot without snapshots is expected until storage warms; avoid traceback noise.
             if "No image snapshots available" in message:
                 logger.warning(message)
             else:
@@ -1613,22 +1693,56 @@ async def api_latest(type: str = DEFAULT_IMAGE_TYPE):
 
 
 @app.get("/api/image")
-async def api_image(type: str = DEFAULT_IMAGE_TYPE) -> Response:
+async def api_image(
+    type: str = DEFAULT_IMAGE_TYPE,
+    refresh: int = 0,
+    v: str | None = None,
+) -> Response:
+    """
+    Serve cached PNG. Refetch when missing/stale (STEPS_SNAPSHOT_TTL_SEC),
+    or when refresh=1 / v is set (cache-buster).
+    """
     image_type = normalize_image_type(type)
+    force = bool(refresh) or (v is not None and str(v).strip() != "")
     async with state_lock:
         snapshot = (state.snapshots or {}).get(image_type)
-    if snapshot is None or not snapshot.png_bytes:
+    need_fetch = force or not _snapshot_fresh(snapshot)
+    if need_fetch:
         try:
+            if force:
+                # Bust freshness so singleflight does a real fetch.
+                async with state_lock:
+                    snaps = dict(state.snapshots or {})
+                    old = snaps.get(image_type)
+                    if old is not None:
+                        snaps[image_type] = ImageSnapshot(
+                            width=old.width,
+                            height=old.height,
+                            png_bytes=old.png_bytes,
+                            fetched_at=0.0,
+                        )
+                        state.snapshots = snaps
             snapshot = await fetch_snapshot(image_type)
-            async with state_lock:
-                snapshots = dict(state.snapshots or {})
-                snapshots[image_type] = snapshot
-                state.snapshots = snapshots
-                state.updated_at = datetime.now(timezone.utc).isoformat()
         except Exception as exc:
-            raise HTTPException(status_code=503, detail=f"Presence image not ready yet: {exc}")
+            async with state_lock:
+                snapshot = (state.snapshots or {}).get(image_type)
+            if snapshot is None or not snapshot.png_bytes:
+                raise HTTPException(
+                    status_code=503, detail=f"Presence image not ready yet: {exc}"
+                )
+            # Stale-while-error: keep last good PNG.
+            logger.warning("api/image refetch failed type=%s (%s); serving stale", image_type, exc)
     async with state_lock:
         snapshot = (state.snapshots or {}).get(image_type)
         if snapshot is None or not snapshot.png_bytes:
             raise HTTPException(status_code=503, detail="Presence image not ready yet")
-        return Response(content=snapshot.png_bytes, media_type="image/png")
+        headers = {}
+        if snapshot.fetched_at:
+            age = max(0.0, time.monotonic() - snapshot.fetched_at)
+            headers["X-Steps-Snapshot-Age"] = f"{age:.1f}"
+            headers["X-Steps-Snapshot-Fresh"] = (
+                "1" if _snapshot_fresh(snapshot) else "0"
+            )
+        return Response(
+            content=snapshot.png_bytes, media_type="image/png", headers=headers
+        )

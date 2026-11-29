@@ -387,7 +387,8 @@ spec:
               key: DATABASE_URI
         - name: BACKFILL_IMAGE_PATH
           value: "/tmp/backfill/presence.png"
-        # Empty disables full-table PNG prebuild (it OOMs tags-db under load).
+        # Empty: do NOT prebuild all types (full-table scan OOMs tags-db).
+        # Warmth = SWR on demand + steps-service round-robin one type/tick.
         - name: EXPORT_IMG_PREBUILD_TYPES
           value: ""
         - name: EXPORT_IMG_CACHE_TTL_SEC
@@ -468,6 +469,9 @@ spec:
           value: "http://storage-service/export/csv"
         - name: STEPS_REFRESH_SECONDS
           value: "60"
+        # RAM snapshot TTL ≈ storage EXPORT_IMG_CACHE_TTL_SEC; ?refresh=1 / ?v= busts.
+        - name: STEPS_SNAPSHOT_TTL_SEC
+          value: "600"
         - name: STEPS_OUTPUT_DIR
           value: "/app/data"
         resources:

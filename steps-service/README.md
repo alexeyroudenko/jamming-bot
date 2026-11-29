@@ -17,7 +17,8 @@ Background refresh loads only the **default** presence PNG (`status_code`) plus 
 
 - Pixel for step `n`: `x = n % W`, `y = n // W`. Canvas size from storage `GET /export/img`: `W = max(ceil(√(max_number+1)), EXPORT_IMG_MIN_SIDE)`, `H = ceil((max_number+1)/W)`.
 - Prod sets `EXPORT_IMG_MIN_SIDE=3200` (~10.24M cells, headroom for ~9M steps). `max_number` is true `MAX(number)`, not the latest insert (crawler restarts numbering).
-- Storage caches PNG in memory (TTL `EXPORT_IMG_CACHE_TTL_SEC`, stale-while-revalidate). steps-service keeps a RAM/`STEPS_OUTPUT_DIR` snapshot and refreshes about every `STEPS_REFRESH_SECONDS`.
+- Storage caches PNG in memory (TTL `EXPORT_IMG_CACHE_TTL_SEC`, stale-while-revalidate). `EXPORT_IMG_PREBUILD_TYPES` should stay empty in prod (full-table prebuild OOMs tags-db).
+- steps-service keeps RAM/`STEPS_OUTPUT_DIR` snapshots with TTL `STEPS_SNAPSHOT_TTL_SEC` (default 600). Background loop refreshes `status_code` every `STEPS_REFRESH_SECONDS` and round-robins **one** other type per tick. `?refresh=1` or `?v=…` forces refetch; concurrent fetches of the same type are singleflighted.
 - Browser loads the **full** PNG into `<img>` + canvas; hover reads one pixel via `getImageData`. No tiles / range requests.
 
 ## Modes

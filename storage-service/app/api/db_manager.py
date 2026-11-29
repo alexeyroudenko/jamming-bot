@@ -2,7 +2,7 @@ import json
 import os
 import time
 
-from sqlalchemy import and_, case, desc, func, select, text
+from sqlalchemy import and_, case, desc, func, literal_column, select, text
 from app.api.db import steps, steps_analysis, database
 
 STEP_FIELDS = [
@@ -265,15 +265,17 @@ def _image_columns(image_type: str):
     if need_text_length:
         columns.append(steps.c.text_length)
     if need_screenshot:
+        # literal_column: asyncpg binds bare 1/0 as text when CASE shares a Text
+        # predicate bind → DataError "expected str, got int" on $2.
         has_screenshot = case(
             (
                 and_(
                     steps.c.screenshot_url.isnot(None),
-                    steps.c.screenshot_url != "",
+                    func.length(steps.c.screenshot_url) > literal_column("0"),
                 ),
-                1,
+                literal_column("1"),
             ),
-            else_=0,
+            else_=literal_column("0"),
         ).label("has_screenshot")
         columns.append(has_screenshot)
     if need_geo:
