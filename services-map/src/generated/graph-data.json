@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-05-20T02:14:16.266Z",
+  "generatedAt": "2026-12-06T01:10:06.406Z",
   "deploymentFile": "deployment.yaml",
   "nodes": [
     {
@@ -66,13 +66,6 @@
       "kind": "service"
     },
     {
-      "id": "jaeger-nodeport",
-      "label": "jaeger-nodeport",
-      "group": "ops",
-      "port": 80,
-      "kind": "service"
-    },
-    {
       "id": "keywords-service",
       "label": "keywords-service",
       "group": "services",
@@ -131,6 +124,13 @@
     {
       "id": "semantic-service",
       "label": "semantic-service",
+      "group": "services",
+      "port": 80,
+      "kind": "service"
+    },
+    {
+      "id": "services-map",
+      "label": "services-map",
       "group": "services",
       "port": 80,
       "kind": "service"
@@ -364,6 +364,12 @@
       "origin": "env"
     },
     {
+      "source": "data-service",
+      "target": "app-service",
+      "label": "data-service: APP_SERVICE_URL",
+      "origin": "env"
+    },
+    {
       "source": "app-service",
       "target": "redis",
       "label": "app-service: REDIS_HOST",
@@ -397,6 +403,12 @@
       "source": "app-service",
       "target": "storage-service",
       "label": "app-service: STORAGE_SERVICE_URL",
+      "origin": "env"
+    },
+    {
+      "source": "app-service",
+      "target": "data-service",
+      "label": "app-service: DATA_SERVICE_URL",
       "origin": "env"
     },
     {
@@ -527,14 +539,8 @@
     },
     {
       "source": "ingress",
-      "target": "jaeger",
-      "label": "jaeger.jamming-bot",
-      "origin": "topology"
-    },
-    {
-      "source": "ingress",
       "target": "rq-dashboard",
-      "label": "rq.jamming-bot",
+      "label": "rq.jamming-bot (basicAuth)",
       "origin": "topology"
     },
     {
