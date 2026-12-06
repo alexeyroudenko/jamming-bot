@@ -47,6 +47,10 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .network { display: block; touch-action: none; user-select: none; cursor: grab }
 .network:active { cursor: grabbing }
 .map-node { cursor: pointer; outline: none }
+.map-node:active { cursor: grabbing }
+.graph-link { cursor: help }
+.link-inspect rect { fill: var(--chrome-bg); stroke: var(--chrome-border); stroke-width: 1 }
+.link-inspect text { fill: var(--chrome-fg); font: 10px var(--chrome-mono); letter-spacing: 0 }
 .map-node text {
   fill: var(--label-fg); stroke: var(--label-bg); stroke-width: 3px; stroke-linejoin: round;
   paint-order: stroke fill; font: 400 10px var(--chrome-mono); letter-spacing: -.02em
@@ -118,6 +122,8 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .graph-legend i { width: 4px; height: 4px; background: currentColor }
 .graph-readout { justify-content: space-between }
 .graph-readout button { padding: 3px; font-size: 9px; color: var(--text) }
+.graph-check { display: flex; align-items: center; gap: 7px; padding: 3px 10px 8px; color: var(--dim); font-size: 9px; cursor: pointer }
+.graph-check input { width: 13px; height: 13px; margin: 0; accent-color: var(--text); cursor: pointer }
 .event-log { height: 100%; padding: 7px 10px; overflow: auto; overscroll-behavior: contain; font: 9.6px/12px var(--iflash); -webkit-font-smoothing: none; user-select: text }
 .empty-log { margin: 0; color: var(--dim) }
 .event-row { display: flex; gap: 4px; align-items: baseline }

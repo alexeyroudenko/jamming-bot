@@ -3,7 +3,7 @@ import { BACKGROUNDS, Background, DEFAULT_BACKGROUND } from './background/Backgr
 import NetworkGraph, { type CameraControls } from './graph/NetworkGraph'
 import type { LayoutMode } from './graph/layout'
 import { useGraphData } from './graph/useGraphData'
-import { EventConsole, Knob } from './hud/DeskControls'
+import { CheckControl, EventConsole, Knob } from './hud/DeskControls'
 import { FloatingPanel, openFloatingPanel, resetFloatingPanels } from './hud/FloatingPanel'
 import { useLiveStatus } from './live/useLiveStatus'
 import ServiceDirectory from './ServiceDirectory'
@@ -75,7 +75,8 @@ export default function App() {
   const closeInfo = useRef<HTMLButtonElement>(null)
   const [zoom, setZoom] = useState(1)
   const [nodeScale, setNodeScale] = useState(1)
-  const [linkOpacity, setLinkOpacity] = useState(1)
+  const [linkOpacity, setLinkOpacity] = useState(0.5)
+  const [straightLinks, setStraightLinks] = useState(false)
   const [attraction, setAttraction] = useState(1)
   const [hideOps, setHideOps] = useState(true)
   const [selected, setSelected] = useState<string | null>(null)
@@ -160,7 +161,8 @@ export default function App() {
     <div className="backdrop-stage" aria-hidden="true"><Background id={background} animate={animate} values={values}/></div>
     <main className="graph-viewport" aria-label="Интерактивная карта сервисов">
       <NetworkGraph nodes={nodes} links={links} mode={mode} events={live.events} selected={selected} onSelect={selectNode}
-        cameraRef={camera} onZoomChange={setZoom} nodeScale={nodeScale} linkOpacity={linkOpacity} attraction={attraction}/>
+        cameraRef={camera} onZoomChange={setZoom} nodeScale={nodeScale} linkOpacity={linkOpacity} attraction={attraction}
+        straightLinks={straightLinks}/>
     </main>
     <header className="desk-header">
       <div className="brand">
@@ -207,6 +209,7 @@ export default function App() {
           <Knob label="Links" description="Яркость связей" min={0.1} max={1} step={0.05} initial={1} value={linkOpacity} onChange={setLinkOpacity}/>
           <Knob label="Pull" description="Сила притяжения при обмене" min={0} max={2.5} step={0.05} initial={1} value={attraction} disabled={mode !== 'physics'} onChange={setAttraction}/>
         </div>
+        <CheckControl label="Прямые линии" checked={straightLinks} onChange={setStraightLinks}/>
         <div className="graph-legend">{groupOrder.filter(g => activeGroups.has(g)).map(g => <span key={g} title={GROUPS[g]}>
           <i style={{ background: 'var(--g-' + g + ')' }}/>{g}</span>)}</div>
         <div className="graph-readout"><span>{nodes.length} nodes · {links.length} links</span>

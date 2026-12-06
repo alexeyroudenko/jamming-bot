@@ -22,6 +22,7 @@ interface Props {
   nodeScale: number
   linkOpacity: number
   attraction: number
+  straightLinks: boolean
 }
 
 const EVENT_MS = 4500
@@ -57,6 +58,8 @@ interface Route {
 interface Flow {
   event: LiveEvent
   startedAt: number
+  total: number
+  recent: number[]
 }
 
 function topology(links: GraphLinkDatum[]) {
@@ -109,24 +112,26 @@ function placeLabels(nodes: PlottedNode[], width: number, height: number, focus:
 }
 
 export default function NetworkGraph({ nodes, links, mode, events, selected, onSelect,
-  cameraRef, onZoomChange, nodeScale, linkOpacity, attraction }: Props) {
+  cameraRef, onZoomChange, nodeScale, linkOpacity, attraction, straightLinks }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const homeArea = useRef<HTMLDivElement>(null)
   const svg = useRef<SVGSVGElement>(null)
   const [size, setSize] = useState({ w: 960, h: 530, homeW: 960, homeH: 530, left: 0, top: 0 })
   const [camera, setCamera] = useState(HOME)
   const [hover, setHover] = useState<string | null>(null)
+  const [hoveredLink, setHoveredLink] = useState<{ key: string; x: number; y: number } | null>(null)
   const [now, setNow] = useState(Date.now)
   const reduce = useReducedMotion()
   const { w, h, homeW, homeH, left, top } = size
   const graph = useMemo(() => topology(links), [links])
   const layout = useMemo(() => new GraphLayout(nodes, links, 960, 530, 'physics'), [nodes, links])
-  const activity = useRef({ lastId: 0, nodes: new Map<string, number>(), flows: new Map<string, Flow>() })
+  const activity = useRef({ lastId: 0, nodes: new Map<string, number>(), flows: new Map<string, Flow>(), totals: new Map<string, number>() })
   const hiddenFrom = useRef<{ at: number; lastId: number } | null>(null)
   const prepared = useRef<{ layout: GraphLayout; mode: LayoutMode; reduce: boolean }>()
   const wake = useRef<() => void>(() => {})
   const drag = useRef<{ id: number; x: number; y: number; camera: Camera; moved: boolean } | null>(null)
   const dragged = useRef(false)
+  const nodeDrag = useRef<{ id: number; node: string; x: number; y: number; startX: number; startY: number; moved: boolean } | null>(null)
 
   useImperativeHandle(cameraRef, () => ({
     zoomTo: scale => setCamera(c => zoom(c, scale / c.k, left + homeW / 2, top + homeH / 2)),
@@ -241,7 +246,14 @@ export default function NetworkGraph({ nodes, links, mode, events, selected, onS
         const key = keyOf(source, target)
         const prior = recent.flows.get(key)
         const ongoing = prior && event.at - prior.event.at < EVENT_MS && source === prior.event.nodes[0]
-        recent.flows.set(key, { event, startedAt: ongoing ? prior.startedAt : event.at })
+        const total = (recent.totals.get(key) ?? 0) + 1
+        recent.totals.set(key, total)
+        recent.flows.set(key, {
+          event,
+          startedAt: ongoing ? prior.startedAt : event.at,
+          total,
+          recent: [...(prior?.recent ?? []), event.at].filter(at => current - at < EVENT_MS),
+        })
         if (!document.hidden && !hiddenFrom.current && !reduce) layout.pulse(source, target)
       }
     }
@@ -277,6 +289,40 @@ export default function NetworkGraph({ nodes, links, mode, events, selected, onS
     }
     start.moved = dragged.current = true
     setCamera({ k: start.camera.k, x: start.camera.x + dx, y: start.camera.y + dy })
+  }
+
+  function nodePointerDown(e: ReactPointerEvent<SVGGElement>, id: string) {
+    if (e.button !== 0 || !e.isPrimary || mode !== 'physics') return
+    e.stopPropagation()
+    dragged.current = false
+    e.currentTarget.setPointerCapture(e.pointerId)
+    nodeDrag.current = { id: e.pointerId, node: id, x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, moved: false }
+  }
+  function nodePointerMove(e: ReactPointerEvent<SVGGElement>) {
+    const drag = nodeDrag.current
+    if (!drag || drag.id !== e.pointerId) return
+    if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 3) return
+    drag.moved = dragged.current = true
+    const svgPoint = svg.current!.createSVGPoint()
+    svgPoint.x = e.clientX
+    svgPoint.y = e.clientY
+    const local = svgPoint.matrixTransform(svg.current!.getScreenCTM()!.inverse())
+    layout.moveNode(drag.node, (local.x - left - camera.x) / camera.k, (local.y - top - camera.y) / camera.k)
+    setHover(drag.node)
+  }
+  function inspectLink(e: ReactPointerEvent<SVGPathElement>, key: string) {
+    const point = svg.current!.createSVGPoint()
+    point.x = e.clientX
+    point.y = e.clientY
+    const local = point.matrixTransform(svg.current!.getScreenCTM()!.inverse())
+    setHoveredLink({ key, x: local.x, y: local.y })
+  }
+  function nodePointerUp(e: ReactPointerEvent<SVGGElement>) {
+    const drag = nodeDrag.current
+    if (!drag || drag.id !== e.pointerId) return
+    layout.releaseNode(drag.node)
+    nodeDrag.current = null
+    wake.current()
   }
 
   const plotted = nodes.map(n => {
@@ -323,15 +369,20 @@ export default function NetworkGraph({ nodes, links, mode, events, selected, onS
           const event = flow?.event
           const related = focus === a.id || focus === b.id
           const warm = a.group === 'workers' || b.group === 'external'
-          const bend = mode === 'fixed' ? 0.08 : (warm ? 0.17 : -0.15)
-          const d = curve(a, b, bend)
+          const bend = straightLinks ? 0 : mode === 'fixed' ? 0.08 : (warm ? 0.17 : -0.15)
+          const d = straightLinks ? 'M' + a.x + ',' + a.y + 'L' + b.x + ',' + b.y : curve(a, b, bend)
           const age = event ? Math.max(0, now - event.at) / EVENT_MS : 1
           const phase = flow ? Math.max(0, now - flow.startedAt) * 0.058 % 100 : 0
-          return <g key={edge.key} stroke={event ? 'var(--signal)' : warm ? 'var(--wire-warm)' : 'var(--wire)'}
-            opacity={event ? 1 - age * 0.45 : linkOpacity * (focus ? (related ? 1 : 0.14) : 0.78)}>
-            <path d={d} strokeWidth={event || related ? 1.6 : 1} />
-            {edge.count > 1 && <path d={curve(a, b, bend + 0.035)} opacity=".4" strokeWidth=".7" />}
-            {event && !reduce && <path d={d} pathLength="100" strokeDasharray="3 97" strokeDashoffset={event.nodes[0] === edge.source ? -phase : phase + 3} strokeWidth="3" strokeLinecap="round" />}
+          const lineOpacity = linkOpacity * (event ? 1 - age * 0.45 : focus ? (related ? 1 : 0.14) : 0.78)
+          return <g key={edge.key} className="graph-link" stroke={event ? 'var(--signal)' : warm ? 'var(--wire-warm)' : 'var(--wire)'}
+            opacity={lineOpacity}>
+            <path d={d} strokeWidth={event || related ? 1.6 : 1} pointerEvents="none" />
+            {edge.count > 1 && !straightLinks && <path d={curve(a, b, bend + 0.035)} opacity=".4" strokeWidth=".7" pointerEvents="none" />}
+            {event && !reduce && <path d={d} pathLength="100" strokeDasharray="3 97" strokeDashoffset={event.nodes[0] === edge.source ? -phase : phase + 3} strokeWidth="3" strokeLinecap="round" pointerEvents="none" />}
+            <path d={d} fill="none" stroke="transparent" strokeWidth="12" pointerEvents="stroke"
+              onPointerEnter={e => inspectLink(e, edge.key)}
+              onPointerMove={e => inspectLink(e, edge.key)}
+              onPointerLeave={() => setHoveredLink(null)}/>
           </g>
         })}
       </g>
@@ -341,7 +392,9 @@ export default function NetworkGraph({ nodes, links, mode, events, selected, onS
         const c = hot ? 'var(--signal)' : color(n.group)
         return <g key={n.id} data-node={n.id} className="map-node" tabIndex={0} role="button" aria-label={n.label}
           aria-pressed={selected === n.id} opacity={focus && !neighbors.has(n.id) && !hot ? 0.32 : 1}
-          style={{ color: c }} onPointerEnter={e => { if (e.pointerType !== 'touch' && !drag.current?.moved) setHover(n.id) }}
+          style={{ color: c }} onPointerDown={e => nodePointerDown(e, n.id)} onPointerMove={nodePointerMove}
+          onPointerUp={nodePointerUp} onPointerCancel={nodePointerUp}
+          onPointerEnter={e => { if (e.pointerType !== 'touch' && !drag.current?.moved) setHover(n.id) }}
           onPointerLeave={() => setHover(null)} onFocus={() => setHover(n.id)} onBlur={() => setHover(null)}
           onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(n.id) } }}
           onClick={e => { e.stopPropagation(); if (!dragged.current) onSelect(n.id) }}>
@@ -359,6 +412,15 @@ export default function NetworkGraph({ nodes, links, mode, events, selected, onS
           {label && <text x={label.x} y={label.y} textAnchor="middle" className={picked || hot ? 'lit' : ''}>{n.label}</text>}
         </g>
       })}
+      {hoveredLink && (() => {
+        const flow = active.get(hoveredLink.key)
+        const route = graph.routes.get(hoveredLink.key)
+        return <g className="link-inspect" transform={'translate(' + hoveredLink.x + ' ' + hoveredLink.y + ')'} pointerEvents="none">
+          <rect x="-108" y="-28" width="216" height="48" rx="4"/>
+          <text y="-9" textAnchor="middle">{(route?.source ?? flow?.event.nodes[0]) + ' → ' + (route?.target ?? flow?.event.nodes[1])}</text>
+          <text y="7" textAnchor="middle">{'Всего: ' + (activity.current.totals.get(hoveredLink.key) ?? 0) + ' · Сейчас: ' + (flow?.recent.length ?? 0)}</text>
+        </g>
+      })()}
     </svg>
   </div>
 }

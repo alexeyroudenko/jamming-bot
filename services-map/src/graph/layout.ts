@@ -38,6 +38,7 @@ export class GraphLayout {
   private mode: LayoutMode
   private sleeping = false
   private attraction = 1
+  private dragged: Body | null = null
 
   setAttraction(value: number) {
     if (this.attraction === value) return
@@ -87,6 +88,24 @@ export class GraphLayout {
     const spring = this.springFor(source, target)
     if (!spring) return
     spring.heat = Math.min(3, spring.heat + 1)
+    this.sleeping = false
+  }
+
+  moveNode(id: string, x: number, y: number) {
+    const body = this.bodies[this.indices.get(id) ?? -1]
+    if (!body) return
+    this.dragged = body
+    body.x = Math.min(this.width - this.padX, Math.max(this.padX, x))
+    body.y = Math.min(this.height - this.padY, Math.max(this.padY, y))
+    body.vx = body.vy = 0
+    this.sleeping = false
+  }
+
+  releaseNode(id: string) {
+    if (this.dragged?.node.id !== id) return
+    this.dragged.goalX = this.dragged.x
+    this.dragged.goalY = this.dragged.y
+    this.dragged = null
     this.sleeping = false
   }
 
@@ -293,6 +312,11 @@ export class GraphLayout {
     const drag = Math.exp(-5 * dt)
     let maxVelocity = 0
     for (const b of bodies) {
+      if (b === this.dragged) {
+        b.vx = b.vy = 0
+        maxVelocity = Math.max(maxVelocity, 1)
+        continue
+      }
       b.vx = (b.vx + b.ax * dt) * drag
       b.vy = (b.vy + b.ay * dt) * drag
       b.x = Math.min(this.width - padX, Math.max(padX, b.x + b.vx * dt))
