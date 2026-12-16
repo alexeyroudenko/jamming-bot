@@ -28,6 +28,7 @@ origins = [
     "https://jamming-bot.arthew0.online",
     "http://jamming-bot.arthew0.online",
     "https://semantic3d.aa.arthew0.online",
+    "https://graph-semantic-api.dev.server.vpn",
 ]
 
 app.add_middleware(
