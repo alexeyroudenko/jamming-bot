@@ -285,13 +285,13 @@ def render_html() -> str:
       #stage.steps-stage-fit-noscale {
         background: #09090b;
       }
-      #presence {
+      .steps-presence-image {
         position: absolute;
         image-rendering: pixelated;
         user-select: none;
         -webkit-user-drag: none;
       }
-      #presence.steps-presence-fit-scale {
+      .steps-presence-image.steps-presence-fit-scale {
         inset: 0;
         width: 100%;
         height: 100%;
@@ -300,7 +300,7 @@ def render_html() -> str:
         top: auto;
         object-fit: cover;
       }
-      #presence.steps-presence-fit-noscale {
+      .steps-presence-image.steps-presence-fit-noscale {
         inset: auto;
         left: 50%;
         top: 50%;
@@ -308,6 +308,9 @@ def render_html() -> str:
         object-fit: none;
         max-width: none;
         max-height: none;
+      }
+      .steps-presence-image.steps-presence-hidden {
+        display: none;
       }
       #overlay {
         position: absolute;
@@ -494,7 +497,7 @@ def render_html() -> str:
       <span class="steps-status" id="status">Loading...</span>
     </div>
     <div id="stage">
-      <img id="presence" alt="steps presence" src="./api/image" crossorigin="anonymous" />
+      <img id="presence" class="steps-presence-image" alt="steps presence" crossorigin="anonymous" />
       <div id="overlay"></div>
     </div>
     <canvas id="pixel-source"></canvas>
@@ -568,7 +571,12 @@ def render_html() -> str:
       ]);
       const VALID_FITS = new Set(["scale", "no-scale"]);
 
-      const image = document.getElementById("presence");
+      let image = document.getElementById("presence");
+      const presenceImages = new Map();
+      image.dataset.imageType = DEFAULT_IMAGE_TYPE;
+      image.dataset.requested = "false";
+      image.dataset.loaded = "false";
+      presenceImages.set(DEFAULT_IMAGE_TYPE, image);
       const stageEl = document.getElementById("stage");
       const overlay = document.getElementById("overlay");
       const tooltip = document.getElementById("tooltip");
@@ -742,6 +750,7 @@ def render_html() -> str:
         if (updateUrl) {
           syncQueryParams();
         }
+        showImageForType(getImageTypeForDisplay());
         updateStatus();
         if (hoveredStepId !== null && pendingPointerEvent) {
           const row = getRowForStep(hoveredStepId);
@@ -768,6 +777,66 @@ def render_html() -> str:
             image.style.width = image.naturalWidth + "px";
             image.style.height = image.naturalHeight + "px";
           }
+        }
+      }
+
+      function imageUrlForType(imageType, forceRefresh) {
+        const url = new URL("api/image", baseUrl);
+        url.searchParams.set("type", imageType);
+        if (forceRefresh) {
+          url.searchParams.set("v", String(Date.now()));
+        }
+        return url.toString();
+      }
+
+      function bindPresenceImageEvents(presenceImage) {
+        presenceImage.addEventListener("load", () => {
+          presenceImage.dataset.loaded = "true";
+          if (presenceImage === image) {
+            handleImageLoad();
+          }
+        });
+        presenceImage.addEventListener("error", () => {
+          presenceImage.dataset.loaded = "false";
+          presenceImage.dataset.requested = "false";
+          if (presenceImage === image) {
+            imageReady = false;
+            statusEl.textContent = "Image unavailable";
+          }
+        });
+      }
+
+      function showImageForType(imageType) {
+        let selectedImage = presenceImages.get(imageType);
+        if (!selectedImage) {
+          selectedImage = document.createElement("img");
+          selectedImage.className = "steps-presence-image steps-presence-hidden";
+          selectedImage.alt = "steps presence";
+          selectedImage.crossOrigin = "anonymous";
+          selectedImage.dataset.imageType = imageType;
+          selectedImage.dataset.requested = "false";
+          selectedImage.dataset.loaded = "false";
+          bindPresenceImageEvents(selectedImage);
+          stageEl.insertBefore(selectedImage, overlay);
+          presenceImages.set(imageType, selectedImage);
+        }
+
+        if (selectedImage !== image) {
+          image.classList.add("steps-presence-hidden");
+          selectedImage.classList.remove("steps-presence-hidden");
+          image = selectedImage;
+        }
+
+        imageReady = false;
+        syncPresenceImageLayout();
+        if (image.dataset.loaded === "true" && image.naturalWidth && image.naturalHeight) {
+          handleImageLoad();
+        } else if (image.dataset.requested !== "true") {
+          image.dataset.requested = "true";
+          image.src = imageUrlForType(imageType, false);
+          updateStatus();
+        } else {
+          updateStatus();
         }
       }
 
@@ -955,12 +1024,12 @@ def render_html() -> str:
       }
 
       async function refreshImage() {
-        const stamp = Date.now();
+        const imageType = getImageTypeForDisplay();
+        showImageForType(imageType);
         imageReady = false;
-        const url = new URL("api/image", baseUrl);
-        url.searchParams.set("type", getImageTypeForDisplay());
-        url.searchParams.set("v", String(stamp));
-        image.src = url.toString();
+        image.dataset.loaded = "false";
+        image.dataset.requested = "true";
+        image.src = imageUrlForType(imageType, true);
       }
 
       async function fetchStep(stepId) {
@@ -1298,11 +1367,7 @@ def render_html() -> str:
       });
       autoBtn.addEventListener("click", toggleAuto);
       refreshBtn.addEventListener("click", refreshAll);
-      image.addEventListener("load", handleImageLoad);
-      image.addEventListener("error", () => {
-        imageReady = false;
-        statusEl.textContent = "Image unavailable";
-      });
+      bindPresenceImageEvents(image);
       overlay.addEventListener("mousemove", handlePointer);
       overlay.addEventListener("mouseleave", () => {
         if (!autoMode) {
@@ -1391,7 +1456,6 @@ def render_html() -> str:
       applyDisplayType(getInitialType(), false);
       applyImageFit(getInitialFit(), false);
       syncQueryParams();
-      refreshAll();
       refreshStepsBackfill();
       window.setInterval(refreshImage, 300000);
       window.setInterval(refreshStepsBackfill, BF_POLL_MS);
